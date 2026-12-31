@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <ctype.h>
+
 
 #define true 1
 #define false 0
@@ -11,10 +13,17 @@
 #define PORT 7999
 #define BUFFER_SIZE 1024
 
-/* minimal http/1.1 request parser using common string_view implementation. This should be updated with minimal error and bounds checking later */
+
+
+  //prototypes
+parse_result parse_req_line(string_view raw, http_req_line* req);
+
+
+
+/* minimal http/1.1 request parser *HELPER FUNCTIONS/STRUCTS* using common string_view implementation. Should move this to new helper soon */
 
 typedef struct{
-  char *data;
+  const char *data;
   size_t count;
 } string_view;
 
@@ -27,6 +36,7 @@ string_view sv_from_parts(const char *data, size_t count) {
 
 string_view sv_chop_by_delim(string_view *sv, char delim) {
   size_t i = 0;
+
   while (i < sv->count && sv->data[i] != delim) {
     i += 1;
   }
@@ -43,42 +53,67 @@ string_view sv_chop_by_delim(string_view *sv, char delim) {
   return result;
 }
 
+string_view sv_trim_right(string_view sv){
+  size_t i = 0;
+
+  while (i < sv.count && isspace(sv.data[sv.count - 1 - i])) {
+    i += 1;
+  }
+  return sv_from_parts(sv.data, sv.count - i);
+}
+
+
+typedef struct{
+  string_view method;
+  string_view url;
+  string_view version;
+} http_req_line;
+
+typedef struct {
+  string_view name;
+  string_view value;
+} header;
+
+//add connection struct later here
+
+
 /* end of request parser */
 
 
-int ret = 0;
-int enabled = true;
+/* Error and status functions */
 
-typedef struct{
-  char* method;
-  char* url;
-  char* version;
-} http_req_line;
-
+  // parse result errors for parsing buffer into request line, and further into method, url, version
 typedef enum {
-  HTTP_RES_OK,
-  HTTP_RES_INTERNAL_SERVER_ERR, 
+  PARSE_OK,
+  PARSE_INCOMPLETE, //ok so far, but need more bytes
+  PARSE_BAD,        //malformed
+  PARSE_TOO_LARGE,
+  PARSE_UNSUPPORTED,
+} parse_result;
+
+  //http_status used for after parsing data. This is a response to the request itself.
+typedef enum {
+  HTTP_200_OK           =200,
+  HTTP_400_BAD_REQUEST  =400, 
+  HTTP_404_NOT_FOUND    =404,
+  HTTP_431_TOO_LARGE    =431,
+  HTTP_500_INTERNAL     =500,
 } http_status;
-  
 
+/* End error and status functions */
 
-http_status parse_req_line(http_req_line* req_line, const char* buffer, size_t len) {
-  if (!buffer || !req_line) {
-    return HTTP_RES_INTERNAL_SERVER_ERR;
-  }
-  req_line->method = "GET";
-  req_line->version = "HTTP/1.0";
-  return HTTP_RES_OK;
-}
 
 int main(void) {
 
-  char buffer [BUFFER_SIZE];
+  int ret = 0;
+  int enabled = true;
+
   char resp[] = "HTTP/1.0 200 OK\r\n"
                 "Server: webserver-c\r\nn"
                 "Content-type: text/html\r\n\r\n"
                 "<html>hello, world</html>\r\n";
 
+    //This creates new socket
   int sockfd = socket(AF_INET, SOCK_STREAM, 0);
   if (sockfd == -1) {
     perror("Webserver (socket)");
@@ -86,7 +121,7 @@ int main(void) {
   }
   printf("\nSocket created successfully\n");
 
-  //This creates address to bind the socket to 
+    //This creates address to bind the socket to 
   struct sockaddr_in host_addr;
   int host_addrlen = sizeof(host_addr);
 
@@ -94,10 +129,10 @@ int main(void) {
   host_addr.sin_port = htons(PORT);
   host_addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
-
+    //Set option to reuse local addresses
   setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
 
-  //This binds the socket to the address
+    //This binds the socket to the address
   if (bind(sockfd, (struct sockaddr *)&host_addr, host_addrlen) != 0) {
     perror("Webserver (bind)");
     ret = 1;
@@ -106,7 +141,7 @@ int main(void) {
   }
   printf("socket successfuly bound to address\n");
 
-  //listen for incoming connections
+    //listen for incoming connections
   if (listen(sockfd, SOMAXCONN) != 0) {
     perror("webserver (listen)");
     ret = 1;
@@ -115,8 +150,19 @@ int main(void) {
   }
   printf("server listening for connections\n");
 
-  //accept incoming connection
+    //accept incoming connection
   for (;;){
+    
+    /* 
+      New loop starts for one connection, and data for each connection should be maintained within here. 
+      - New buffer initialized for each connection
+      - Add connection struct to contain all relevant data and implement multithreading later
+     */
+
+
+    char buffer [BUFFER_SIZE];
+      
+      //accept new incoming connection
     int newsockfd = accept(sockfd, (struct sockaddr *)&host_addr, (socklen_t *)&host_addrlen); 
     if (newsockfd < 0) {
       perror("webserver (accept)");
@@ -124,19 +170,29 @@ int main(void) {
     }
     printf("Connection accepted\n");
 
-    //read from the socket
-    int valread = read(newsockfd, buffer, BUFFER_SIZE);
+      //read from the socket
+    ssize_t valread = read(newsockfd, buffer, BUFFER_SIZE);
     if (valread < 0) {
       perror("webserver (read)");
       continue;
     }
-    //print socket 
-    printf("\n-----\n");
-    printf("%s", buffer);
-    printf("\n-----\n");
+    if (valread == 0) {
+      continue;
+    }
+    
 
-    //write to the socket
-    int valwrite = write(newsockfd, resp, strlen(resp));
+      //initialize raw socket data to stringview to parse
+    string_view raw = {
+      .data = buffer,
+      .count = valread,
+    };
+
+    http_req_line req = {0};
+
+    parse_result status = parse_req_line(raw, &req);
+    
+      //write to the socket
+    ssize_t valwrite = write(newsockfd, resp, strlen(resp));
     if (valwrite < 0) {
       perror("webserver (write)");
       continue;
@@ -150,3 +206,29 @@ int main(void) {
   return 0;
 }
 
+
+parse_result parse_req_line(string_view raw, http_req_line* req) {
+  /* Parses the request line before headers and allocates to http request line struct */
+
+  string_view line = sv_trim_right(sv_chop_by_delim(&raw, '\n'));
+
+  req->method = sv_chop_by_delim(&line, ' ');
+  req->url = sv_chop_by_delim(&line, ' ');
+  req->version = line;
+
+  //Structural
+  if (req->method.count == 0 || req->url.count == 0 || req->version.count == 0) {
+    return PARSE_BAD;
+  }
+
+  if (raw.count == line.count) {
+    return PARSE_BAD
+  }
+
+  //Semantic
+
+
+
+
+  return PARSE_OK;
+}
