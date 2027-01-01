@@ -82,8 +82,8 @@ typedef struct {
 
 /* Initializing data for stalled or timeout connections*/ 
 
-int sec = 10;
-int microsec = 0;
+const int sec = 10;
+const int microsec = 0;
 struct timeval tv = {.tv_sec = sec, .tv_usec = microsec};
 
 /* End*/ 
@@ -248,7 +248,7 @@ parse_result parse_req_line(string_view raw, http_req_line* req) {
       return PARSE_INCOMPLETE;
   }
   return PARSE_BAD;
-}
+
 
   if (req->method.count == 0 || req->url.count == 0 || req->version.count == 0) {
     return PARSE_BAD;
@@ -258,9 +258,10 @@ parse_result parse_req_line(string_view raw, http_req_line* req) {
   
   // Parse method
 
-  if (sv_equal(req->method.data, "GET", req->method.count) || (sv_equal(req->method.data, "HEAD", req->method.count)){
+  if (sv_equal(req->method, (string_view){"GET", strlen("GET")}) || (sv_equal(req->method, (string_view){"HEAD", strlen("HEAD")}))){
     return PARSE_OK;
-  } else if (sv_equal(req->method.data, "PRI", req->method.count)) {
+
+  } else if (sv_equal(req->method, (string_view){"PRI", strlen("PRI")})) {
     return PARSE_UNSUPPORTED;
 
   } else { 
@@ -271,7 +272,7 @@ parse_result parse_req_line(string_view raw, http_req_line* req) {
 
   //Parse version
 
-  if (sv_equal(req->version.data, "HTTP/1.1", req->version.count) || (sv_equal(req->version.data, "HTTP/1.0", req->version.count))){
+  if (sv_equal(req->version, (string_view){"HTTP/1.1", strlen("HTTP/1.1")}) || (sv_equal(req->version, (string_view){"HTTP/1.0", strlen("HTTP/1.0")}))){
     return PARSE_OK;
 
   } else {
